@@ -1660,16 +1660,42 @@ function placeSchematics() {
 const modelStatus = $('#modelStatus');
 function setStatus(t) { if (modelStatus) modelStatus.textContent = t; }
 
+/* Loading overlay over the 3D view. Progress is weighted by each model file's size
+   (BP3D_SIZES, written by tools/bp3d/pack.py) so one large file doesn't stall the bar. */
+const loaderEl = $('#loader'), loaderFill = $('#loaderFill'), loaderText = $('#loaderText');
+const loaderSkip = $('#loaderSkip');
+function hideLoader() { if (loaderEl) loaderEl.classList.add('done'); }
+function setLoaderProgress(frac, text) {
+  if (!loaderEl) return;
+  const pct = Math.round(frac * 100);
+  loaderFill.style.width = pct + '%';
+  loaderFill.parentElement.setAttribute('aria-valuenow', pct);
+  loaderText.textContent = text;
+}
+if (loaderSkip) {
+  loaderSkip.onclick = hideLoader;
+  setTimeout(() => { loaderSkip.hidden = false; }, 15000);
+}
+
 function loadRealModels() {
   const systems = window.BP3D_SYSTEMS || [];
   if (!systems.length || !THREE.GLTFLoader || typeof MeshoptDecoder === 'undefined') {
     setStatus('Schematic model (real meshes unavailable)');
+    hideLoader();
     return;
   }
   const loader = new THREE.GLTFLoader();
   loader.setMeshoptDecoder(MeshoptDecoder);
-  let done = 0;
-  const finish = () => {
+  const sizes = window.BP3D_SIZES || {};
+  const weight = k => sizes[k] || 1;
+  const total = systems.reduce((s, k) => s + weight(k), 0);
+  const totalMB = sizes[systems[0]] ? ` of ${(total / 1048576).toFixed(1)} MB` : '';
+  let done = 0, loadedBytes = 0;
+  const finish = k => {
+    loadedBytes += weight(k);
+    const frac = loadedBytes / total;
+    const mb = totalMB ? `${(loadedBytes / 1048576).toFixed(1)}${totalMB} · ` : '';
+    setLoaderProgress(frac, `${mb}${done + 1} / ${systems.length} systems`);
     if (++done < systems.length) { setStatus(`Loading anatomy… ${done}/${systems.length}`); return; }
     addDerivedGeometry();
     if (realIds.has('epidermis_dermis')) {
@@ -1691,8 +1717,11 @@ function loadRealModels() {
     setStatus(`BodyParts3D · ${n(true)} real meshes · ${n('derived')} derived · ${schem} schematic`);
     if (modelStatus) modelStatus.title = 'Real: BodyParts3D anatomical meshes. Derived: generated from those meshes. ' +
       'Schematic: no mesh exists, a simplified shape is placed on measured landmarks.';
+    setLoaderProgress(1, 'Ready');
+    hideLoader();
   };
   setStatus(`Loading anatomy… 0/${systems.length}`);
+  setLoaderProgress(0, `0 / ${systems.length} systems`);
   systems.forEach(k => {
     const s = document.createElement('script');
     s.src = `models/${k}.js`;
@@ -1705,10 +1734,10 @@ function loadRealModels() {
         const meshes = [];
         gltf.scene.traverse(o => { if (o.isMesh) meshes.push(o); });
         meshes.forEach(adoptMesh);
-        finish();
-      }, err => { console.error('Model', k, err); finish(); });
+        finish(k);
+      }, err => { console.error('Model', k, err); finish(k); });
     };
-    s.onerror = () => { console.error('Missing model file', k); finish(); };
+    s.onerror = () => { console.error('Missing model file', k); finish(k); };
     document.body.appendChild(s);
   });
 }

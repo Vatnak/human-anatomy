@@ -46,6 +46,16 @@
   <main>
     <canvas id="c" aria-label="3D human anatomy model"></canvas>
     <div id="tip"></div>
+    <div id="loader" role="status" aria-live="polite">
+      <div class="loader-card">
+        <h2>Loading anatomy</h2>
+        <div class="loader-track" role="progressbar" aria-label="Model download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div class="loader-fill" id="loaderFill"></div>
+        </div>
+        <p class="loader-text" id="loaderText">Preparing 3D meshes…</p>
+        <button class="b small" id="loaderSkip" hidden>Continue with schematic model</button>
+      </div>
+    </div>
     <div id="bar">
       <button class="b" id="reset">Reset View</button>
       <button class="b" id="spin">Auto-Rotate</button>

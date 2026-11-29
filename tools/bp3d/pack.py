@@ -20,6 +20,9 @@ with open(os.path.join(OUT, 'extras.js'), 'w') as fh:
     fh.write('// Geometry derived from BodyParts3D meshes (spinal canal path, nail beds, lung envelopes). Generated; see tools/bp3d.\n')
     fh.write('window.BP3D_EXTRAS = ' + json.dumps(ex, separators=(',', ':')) + ';\n')
     fh.write('window.BP3D_SYSTEMS = ' + json.dumps(systems) + ';\n')
+    # Byte size of each model script, so the app's loading bar can weight progress by download size.
+    sizes = {k: os.path.getsize(os.path.join(OUT, k + '.js')) for k in systems}
+    fh.write('window.BP3D_SIZES = ' + json.dumps(sizes) + ';\n')
     placed = os.path.join(SRC, 'placed.json')
     if os.path.exists(placed):
         fh.write('// Schematic shapes for structures absent from BodyParts3D, positioned on measured landmarks of the real meshes.\n')
