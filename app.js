@@ -3,7 +3,8 @@ const $ = s => document.querySelector(s);
 const cv = $('#c'), main = $('main');
 
 const renderer = new THREE.WebGLRenderer({ canvas: cv, antialias: true, alpha: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+// Touch devices are usually phones/tablets: cap resolution a little lower to keep frame rate up.
+renderer.setPixelRatio(Math.min(devicePixelRatio, matchMedia('(pointer: coarse)').matches ? 1.5 : 2));
 const scene = new THREE.Scene();
 const cam = new THREE.PerspectiveCamera(40, 1, 0.01, 50);
 const HOME = new V(0, 0.05, 5.1);
@@ -893,13 +894,35 @@ function updateSysCount() {
   });
 }
 
+/* Small screens: the side panels are bottom sheets switched by a tab bar. */
+const mobile = matchMedia('(max-width: 960px)');
+const tabs = $('#tabs');
+function openSheet(name) {
+  if (!mobile.matches) return;
+  name = name || '';
+  document.body.dataset.sheet = name;
+  tabs.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b.dataset.sheet === name));
+}
+tabs.querySelectorAll('button').forEach(b => {
+  b.onclick = () => openSheet(document.body.dataset.sheet === b.dataset.sheet ? '' : b.dataset.sheet);
+});
+document.querySelectorAll('[data-proxy]').forEach(b => b.onclick = () => $('#' + b.dataset.proxy).click());
+new ResizeObserver(() => document.documentElement.style.setProperty('--tabs-h', tabs.offsetHeight + 'px')).observe(tabs);
+mobile.addEventListener('change', () => { if (!mobile.matches) document.body.dataset.sheet = ''; });
+
+// Systems hidden until the user switches them on
+const OFF_BY_DEFAULT = new Set(['male_repro', 'female_repro']);
+
 for (const k in SYS) {
   const b = document.createElement('button');
   b.className = 'chip';
   b.dataset.sys = k;
   b.style.setProperty('--c', SYS[k][1]);
   b.innerHTML = '<i></i>' + SYS[k][0];
-  b.setAttribute('aria-pressed', 'true');
+  const startOn = !OFF_BY_DEFAULT.has(k);
+  sysRoot[k].visible = startOn;
+  b.classList.toggle('off', !startOn);
+  b.setAttribute('aria-pressed', startOn);
   b.onclick = () => {
     const on = !sysRoot[k].visible;
     sysRoot[k].visible = on;
@@ -973,10 +996,12 @@ function glow(id, on) {
 
 function select(id, focus) {
   if (sel) glow(sel, false);
+  if (sel && sel === hovered) hovered = null;
   sel = id;
   if (id) {
     glow(id, true);
     if (focus) focusOn(id);
+    openSheet('right');
   }
   applyIsolate();
   document.querySelectorAll('.plist button').forEach(b => b.classList.toggle('sel', b.dataset.id === id));
@@ -1033,7 +1058,7 @@ function renderInfo() {
     }
     sysHtml += '</div>';
     r.innerHTML = `<h2>Anatomical Reference</h2>
-      <p class="hint">Click any structure in the 3D model or search the index on the left to inspect its Terminologia Anatomica name, attachments, neurovascular supply, histology, and clinical correlations.</p>
+      <p class="hint">Click or tap any structure in the 3D model (on touch screens, press and hold then slide to preview names) or search the structure index to inspect its Terminologia Anatomica name, attachments, neurovascular supply, histology, and clinical correlations.</p>
       <p class="hint">Ready for board-style active recall? Click <b>Medical Quiz</b> below.</p>
       ${sysHtml}`;
     return;
@@ -1156,36 +1181,181 @@ cv.addEventListener('dblclick', e => {
   goalC = cam.position.clone().add(goalT.clone().sub(ctl.target));
 });
 
-cv.addEventListener('pointerdown', e => down = [e.clientX, e.clientY]);
-cv.addEventListener('pointerup', e => {
-  if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5) return;
-  const id = pickAt(e);
+/* ---------------------------------------------------------------------------
+   Pointer & touch interaction
+   - Mouse: hover shows a label and a soft highlight; click selects.
+   - Touch: tap selects, with a forgiving hit radius so thin nerves and vessels
+     can be caught; press-and-hold then slide "scrubs" across structures, showing
+     the label above the finger, and lifting selects. Double-tap sets the orbit
+     pivot. Lifting a finger after a pinch or two-finger pan is never a tap.
+   --------------------------------------------------------------------------- */
+const tip = $('#tip');
+const HOLD_MS = 320, TAP_SLOP = 10;
+let fingers = 0, multiTouch = false, lastTap = null;
+let hold = null, scrubbing = false, hovered = null, downT = 0;
+
+// Touch picking: try the exact point first, then rings around it so a fingertip
+// that lands just beside a thin structure still finds it.
+function pickTouch(ev) {
+  const id = pickAt(ev);
+  if (id) return id;
+  for (const r of [10, 20]) {
+    for (let k = 0; k < 8; k++) {
+      const a = k * Math.PI / 4;
+      const hit = pickAt({ clientX: ev.clientX + Math.cos(a) * r, clientY: ev.clientY + Math.sin(a) * r });
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+const pick = ev => ev.pointerType === 'touch' ? pickTouch(ev) : pickAt(ev);
+const findQuestionOpen = () => quiz && quiz.qs[quiz.i] && quiz.qs[quiz.i].type === 'find' && !quiz.done;
+
+function setHover(id) {
+  if (id === hovered) return;
+  if (hovered && hovered !== sel && P[hovered]) P[hovered].g.traverse(o => { if (o.material) o.material.emissive.setHex(0); });
+  hovered = id;
+  if (id && id !== sel) P[id].g.traverse(o => { if (o.material) o.material.emissive.setHex(0x1d4a4f); });
+}
+
+function showTip(ev, id) {
+  if (!id || findQuestionOpen()) { tip.style.display = 'none'; return; }
+  const r = main.getBoundingClientRect();
+  const part = pickAt.part ? `<div class="tip-part">${pickAt.part}</div>` : '';
+  tip.innerHTML = `<b>${P[id].name}</b> · <span style="color:${SYS[P[id].sys][1]}">${SYS[P[id].sys][0]}</span>${part}`;
+  tip.style.display = 'block';
+  const x = ev.clientX - r.left, y = ev.clientY - r.top;
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  if (ev.pointerType === 'touch') {
+    // Centred above the fingertip, where the finger can't cover it.
+    tip.style.left = Math.max(8, Math.min(r.width - w - 8, x - w / 2)) + 'px';
+    tip.style.top = Math.max(8, y - h - 56) + 'px';
+  } else {
+    tip.style.left = Math.max(8, Math.min(r.width - w - 8, x + 14)) + 'px';
+    tip.style.top = Math.min(r.height - h - 8, y + 14) + 'px';
+  }
+}
+function hideTip() { tip.style.display = 'none'; setHover(null); }
+
+function choose(id) {
   if (quiz) {
-    const q = quiz.qs[quiz.i];
-    if (q && q.type === 'find' && !quiz.done && id) answer(id === q.id, id);
+    if (findQuestionOpen() && id) answer(id === quiz.qs[quiz.i].id, id);
     return;
   }
   select(id, false);
+  if (!id) openSheet('');   // tapping empty space on a phone dismisses the open panel
+}
+
+function endScrub() {
+  scrubbing = false;
+  ctl.enabled = true;
+  hideTip();
+}
+
+function cancelHold() {
+  clearTimeout(hold); hold = null;
+  if (scrubbing) endScrub();
+}
+// Second finger: also watched via touch events, since some browsers deliver the
+// pointer events of a simultaneous two-finger touch as a single pointer.
+cv.addEventListener('touchstart', e => {
+  if (e.touches.length > 1) { multiTouch = true; cancelHold(); }
+}, { passive: true });
+
+cv.addEventListener('pointerdown', e => {
+  down = [e.clientX, e.clientY];
+  downT = e.timeStamp;
+  if (e.pointerType !== 'touch') return;
+  if (++fingers > 1) {
+    multiTouch = true;
+    cancelHold();
+    return;
+  }
+  const start = { clientX: e.clientX, clientY: e.clientY, pointerType: 'touch' };
+  clearTimeout(hold);
+  hold = setTimeout(() => {
+    hold = null;
+    scrubbing = true;
+    ctl.enabled = false;              // freeze orbiting while the finger explores
+    if (navigator.vibrate) navigator.vibrate(8);
+    const id = pickTouch(start);
+    setHover(id);
+    showTip(start, id);
+  }, HOLD_MS);
 });
 
-const tip = $('#tip');
+// Raycasting large meshes is costly: handle at most one move per animation frame.
+let moveQueued = null;
 cv.addEventListener('pointermove', e => {
-  if (e.buttons) return;
-  const id = pickAt(e);
-  if (id && !(quiz && quiz.qs[quiz.i] && quiz.qs[quiz.i].type === 'find' && !quiz.done)) {
-    const r = main.getBoundingClientRect();
-    const part = pickAt.part ? `<div class="tip-part">${pickAt.part}</div>` : '';
-    tip.innerHTML = `<b>${P[id].name}</b> · <span style="color:${SYS[P[id].sys][1]}">${SYS[P[id].sys][0]}</span>${part}`;
-    tip.style.left = Math.min(r.width - 220, e.clientX - r.left + 14) + 'px';
-    tip.style.top = e.clientY - r.top + 14 + 'px';
-    tip.style.display = 'block';
-    cv.style.cursor = 'pointer';
-  } else {
-    tip.style.display = 'none';
-    cv.style.cursor = 'grab';
+  if (e.pointerType === 'touch') {
+    if (hold && down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) > TAP_SLOP) {
+      clearTimeout(hold); hold = null;  // it's a drag (orbit), not a hold
+    }
+    if (!scrubbing) return;
+  } else if (e.buttons) {
+    hideTip();
+    return;
+  }
+  const first = !moveQueued;
+  moveQueued = { clientX: e.clientX, clientY: e.clientY, pointerType: e.pointerType };
+  if (!first) return;
+  requestAnimationFrame(() => {
+    const ev = moveQueued; moveQueued = null;
+    if (ev.pointerType === 'touch' && !scrubbing) return;
+    const id = pick(ev);
+    setHover(id);
+    showTip(ev, id);
+    if (ev.pointerType !== 'touch') cv.style.cursor = id ? 'pointer' : 'grab';
+  });
+});
+
+cv.addEventListener('pointercancel', e => {
+  if (e.pointerType === 'touch') fingers = Math.max(0, fingers - 1);
+  cancelHold();
+  down = null;
+});
+
+cv.addEventListener('pointerup', e => {
+  const touch = e.pointerType === 'touch';
+  if (touch) {
+    fingers = Math.max(0, fingers - 1);
+    clearTimeout(hold); hold = null;
+    // A busy frame can delay this event past the hold timer; the event timestamps
+    // say whether the finger was really held, so a quick tap stays a tap.
+    if (scrubbing && e.timeStamp - downT < HOLD_MS) endScrub();
+    if (scrubbing) {                  // lift after press-and-hold: select what's under the finger
+      const id = hovered;
+      endScrub();
+      if (id && !multiTouch) choose(id);
+      return;
+    }
+    if (multiTouch) { if (!fingers) multiTouch = false; return; }
+  }
+  if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > (touch ? TAP_SLOP : 5)) return;
+  if (touch) {
+    const now = performance.now();
+    if (lastTap && now - lastTap.t < 320 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 30) {
+      lastTap = null;
+      const hit = rayHit(e);
+      if (hit) {
+        goalT = hit.point.clone();
+        goalC = cam.position.clone().add(goalT.clone().sub(ctl.target));
+      }
+      return;
+    }
+    lastTap = { t: now, x: e.clientX, y: e.clientY };
+  }
+  const id = pick(e);
+  choose(id);
+  if (touch && id) {                  // brief name flash so a tap confirms what was hit
+    showTip(e, id);
+    clearTimeout(choose.t);
+    choose.t = setTimeout(() => { if (!scrubbing) tip.style.display = 'none'; }, 1400);
   }
 });
-cv.addEventListener('pointerleave', () => tip.style.display = 'none');
+cv.addEventListener('pointerleave', e => { if (e.pointerType !== 'touch') hideTip(); });
+// A long press would otherwise open the browser's context menu / image callout.
+cv.addEventListener('contextmenu', e => { if (scrubbing || fingers) e.preventDefault(); });
 
 /* ============================================================================
    MEDICAL STUDENT QUIZ ENGINE
@@ -1225,6 +1395,7 @@ $('#quizBtn').onclick = () => quiz ? endQuiz() : startQuiz();
 
 function renderQuiz() {
   const r = $('#right'), n = quiz.qs.length;
+  openSheet('right');
   quiz.done = false;
   if (quiz.i >= n) {
     const pct = quiz.score / n;
@@ -1546,11 +1717,25 @@ loadRealModels();
 /* ============================================================================
    RENDER LOOP
    ============================================================================ */
+// When a bottom sheet covers the lower part of the viewport, shift the projection so
+// the orbit centre sits in the middle of the area that is still visible.
+let viewShift = 0;
+function applyView() {
+  const w = main.clientWidth, h = main.clientHeight;
+  if (viewShift > 0.5) cam.setViewOffset(w, h, 0, viewShift, w, h);
+  else cam.clearViewOffset();
+  cam.updateProjectionMatrix();
+}
+function sheetOverlap() {
+  const name = mobile.matches && document.body.dataset.sheet;
+  if (!name) return 0;
+  return Math.max(0, main.getBoundingClientRect().bottom - $('#' + name).getBoundingClientRect().top);
+}
 function resize() {
   const w = main.clientWidth, h = main.clientHeight;
   renderer.setSize(w, h, false);
   cam.aspect = w / h;
-  cam.updateProjectionMatrix();
+  applyView();
 }
 new ResizeObserver(resize).observe(main);
 resize();
@@ -1561,6 +1746,11 @@ resize();
     ctl.target.lerp(goalT, 0.12);
     cam.position.lerp(goalC, 0.12);
     if (ctl.target.distanceTo(goalT) < 0.002 && cam.position.distanceTo(goalC) < 0.01) goalT = null;
+  }
+  const want = sheetOverlap() / 2;
+  if (want !== viewShift) {
+    viewShift = Math.abs(want - viewShift) < 0.5 ? want : viewShift + (want - viewShift) * 0.2;
+    applyView();
   }
   ctl.update();
   renderer.render(scene, cam);
