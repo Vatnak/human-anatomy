@@ -44,5 +44,35 @@ If the meshes cannot load, the app falls back to its built-in schematic model.
 - `models/*.js` — generated mesh data (base64 GLB per body system, plus `extras.js` for derived and placed geometry). Do not edit by hand.
 - `tools/bp3d/` — the pipeline that builds `models/` from BodyParts3D. `mapping.py` decides which BodyParts3D parts make up each app structure; `landmarks.py` positions the schematic structures. Rebuild with `tools/bp3d/build.sh` (needs Python with numpy + scipy, and Node.js).
 
+## Tech Stack
+A framework-free static web app: no backend, no `package.json`, no build step for the front end.
+
+**Front end (browser)**
+| Tech | Used for |
+|---|---|
+| HTML (`index.html`) | Page structure: canvas, side panels, loading screen |
+| CSS (`style.css`) | Layout and styling |
+| Vanilla JavaScript (`app.js`) | App logic: UI, system toggles, hover/picking, zoom toward cursor, details panel |
+| Three.js r128 (jsDelivr CDN) | 3D rendering |
+| `OrbitControls` | Rotate, pan and zoom camera |
+| `GLTFLoader` | Loads the anatomy meshes (GLB) |
+| `meshopt_decoder` | Decodes compressed mesh data for smaller downloads |
+| Google Fonts (Fraunces, DM Sans) | Typography |
+
+**Data**
+- `anatomy_data.js` — educational content (system descriptions, muscle origins/insertions/actions/nerves, clinical pearls).
+- `models/*.js` — one base64-encoded GLB per body system wrapped in JS, so the app works from `file://` without a server. `models/extras.js` holds derived and placed geometry. Generated; do not edit by hand.
+
+**Build pipeline (offline, `tools/bp3d/`)**
+| Tech | Used for |
+|---|---|
+| Python (numpy, scipy) | Simplifies BodyParts3D meshes (~12% of triangles), re-orients and regroups them, derives geometry (spinal cord, nails) and places schematic structures on measured landmarks |
+| `mapping.py` / `landmarks.py` | Which BodyParts3D parts make up each structure / where schematic structures are placed |
+| `build.py`, `pack.py`, `index.py`, `extras.py` | Orchestrate the build and pack output into `models/*.js` |
+| Node.js | Part of the build pipeline |
+| `build.sh` | Runs the whole build |
+
+**Data source:** BodyParts3D (FMA-based atlas, CC BY-SA 2.1 Japan).
+
 ## Credits & License
 3D anatomy meshes: **BodyParts3D**, © The Database Center for Life Science (DBCLS), licensed under [CC BY-SA 2.1 Japan](https://creativecommons.org/licenses/by-sa/2.1/jp/deed.en). The files in `models/` are an adaptation (simplified, re-oriented, regrouped) of that work and are distributed under the same license.
